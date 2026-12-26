@@ -1,0 +1,25 @@
+// The Hijri calendar, prayer times and the Qibla.
+module calendar { ar: تقويم };
+module error { ar: أخطاء };
+module failure { ar: فشل };
+module format { ar: تنسيق };
+module names { ar: أسماء };
+module parse { ar: تحليل };
+module position { ar: موقع };
+module prayer_times { ar: مواقيت };
+module qibla { ar: قبلة };
+module settings { ar: إعدادات };
+module solar { ar: شمس };
+module tabular { ar: حسابي };
+module umm_al_qura { ar: أم_القرى };
+
+عام استورد هجري.أخطاء;
+عام استورد هجري.أسماء;
+عام استورد هجري.إعدادات;
+عام استورد هجري.تحليل;
+عام استورد هجري.تقويم;
+عام استورد هجري.تنسيق;
+عام استورد هجري.حسابي;
+عام استورد هجري.قبلة;
+عام استورد هجري.مواقيت;
+عام استورد هجري.موقع;

@@ -1,0 +1,16 @@
+[package]
+name = "hijri"
+version = "0.1.2"
+description = "The Hijri calendar, prayer times and the Qibla, with dates as Arabic and English text"
+license = "MIT"
+repository = "https://github.com/supax0/hijri"
+
+[package.names]
+ar = "هجري"
+
+[dependencies]
+arabic = "0.1.2"
+datetime = "0.1.2"
+
+[lib]
+path = "src/hijri.sn"
