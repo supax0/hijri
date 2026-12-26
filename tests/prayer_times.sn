@@ -1,0 +1,534 @@
+// Prayer times. The numbers come from:
+// - fixtures/published_times.txt: 1695 days of the timetables of eleven authorities and places, the test data of
+//   adhan-js (Shared/Times) and adhan-swift (Tests/Resources/Times), with the tolerances of those tests.
+// - fixtures/computed_times.txt: 448 days at 20 places, computed with adhan-js at commit aa94a4b4, to the second.
+// - fixtures/praytime_times.txt: 144 days of the methods that only PrayTime has, computed with praytime 3.2.0. Its sun is a
+//   simpler one: adhan-js differs from it by up to 8 seconds on the same days.
+// - The tests of adhan-js: test/adhan.test.ts, test/sunnah.test.ts and test/elevation.test.ts. Where a test says so, the
+//   number was computed with the same commit.
+// The time zones in fixtures/*.tzif are of the tz database, release 2026f.
+import std.panicking;
+import std.panic.location;
+import std.env.environment;
+from std.path import join;
+import std.fs.read_file;
+import std.num;
+import std.num.f64;
+import std.num.imp.dec2flt;
+import std.string.from_bytes;
+import std.str.transform;
+import std.slice.join as slices;
+import datetime.calendar;
+import datetime.date;
+import datetime.timezone;
+import hijri;
+
+def fixture_path(name: string): string {
+    let base: mutable string = ".";
+    match get_environment_variable(&"SUPAX_MANIFEST_DIR") with | ok(some(folder)) -> { base := folder; } | _ -> { };
+    return join(&join(&base, &"tests/fixtures"), &name);
+}
+
+// The lines of a fixture, each split at its spaces, without the comments.
+def fixture_lines(name: string): vector vector string {
+    let lines: mutable vector vector string = [];
+    match read_bytes(&fixture_path(name)) with
+    | err(_) -> { panic("a fixture is missing"); }
+    | ok(bytes) -> {
+        for line in split(&from_bytes(&bytes), &"\n") {
+            if (line != "" && line[0] != 0x23) { append(lines, split(&line, &" ")); };
+        }
+    };
+    return lines;
+}
+
+@@track_caller
+def int_of(text: &string, _place: source_location): int {
+    match parse_int(text) with | ok(value) -> { return value; } | err(_) -> { panic("not a number"); };
+}
+
+@@track_caller
+def place(latitude: f64, longitude: f64, _place: source_location): geographic_position {
+    match new_position(latitude, longitude) with | ok(position) -> { return position; } | err(_) -> { panic("not a place"); };
+}
+
+@@track_caller
+def place_of(latitude: &string, longitude: &string, _place: source_location): geographic_position {
+    match (parse_f64(latitude), parse_f64(longitude)) with
+    | (ok(north), ok(east)) -> { return place(north, east); }
+    | _ -> { panic("not a place"); };
+}
+
+@@track_caller
+def day_of(year: int, month: int, day: int, _place: source_location): calendar_date {
+    match new_calendar_date(year, month as uint, day as uint) with | some(date) -> { return date; } | none -> { panic("not a date"); };
+}
+
+@@track_caller
+def seconds_of(time: date_time, _place: source_location): int {
+    match unix_seconds_from_date_time(&time) with | some(seconds) -> { return seconds; } | none -> { panic("not a time"); };
+}
+
+@@track_caller
+def method_of(name: &string, _place: source_location): calculation_method {
+    for (known, method) in [
+        ("umm_al_qura", calculation_method.umm_al_qura_university()), ("mwl", calculation_method.muslim_world_league()),
+        ("egyptian", calculation_method.egyptian_authority()), ("karachi", calculation_method.karachi_university()),
+        ("isna", calculation_method.north_america()), ("dubai", calculation_method.dubai()), ("kuwait", calculation_method.kuwait()),
+        ("qatar", calculation_method.qatar()), ("singapore", calculation_method.singapore()), ("malaysia", calculation_method.malaysia()),
+        ("malaysia_kelantan", calculation_method.kelantan()), ("indonesia", calculation_method.indonesia()), ("turkey", calculation_method.turkey()),
+        ("tehran", calculation_method.tehran()), ("jafari", calculation_method.jafari()),
+        ("moonsighting", calculation_method.moonsighting_committee()), ("france", calculation_method.france()), ("russia", calculation_method.russia())
+    ] { if (known == *name) { return method; }; }
+    panic("an unknown method");
+}
+
+@@track_caller
+def done(outcome: result bool, prayer_error, _place: source_location): unit {
+    match outcome with | ok(_) -> { } | err(error) -> { panic(error.message(text_language.english())); };
+}
+
+@@track_caller
+def times_at(position: geographic_position, date: calendar_date, offset: int, settings: prayer_settings, _place: source_location): prayer_times {
+    match calculate_prayer_times(&position, &date, offset, &settings) with
+    | ok(times) -> { return times; }
+    | err(error) -> { panic(error.message(text_language.english())); };
+}
+
+def failure_at(position: geographic_position, date: calendar_date, offset: int, settings: prayer_settings): string {
+    return match calculate_prayer_times(&position, &date, offset, &settings) with | ok(_) -> "" | err(error) -> error.message(text_language.english());
+}
+
+// The hour and the minute, as `06:08`.
+@@track_caller
+def clock(time: date_time, _place: source_location): string {
+    match format_rfc3339(&time) with
+    | some(text) -> { return copy_text(&text[11..16]); }
+    | none -> { panic("not a time"); };
+}
+
+@@track_caller
+def clock_or_nothing(time: option date_time, _place: source_location): string {
+    match time with | some(found) -> { return clock(found); } | none -> { return "-"; };
+}
+
+// Fajr, sunrise, Dhuhr, Asr, Maghrib and Isha.
+@@track_caller
+def timetable(times: &prayer_times, expected: string, _place: source_location): unit {
+    let found: mutable vector string = [];
+    for one in [prayer.fajr(), prayer.sunrise(), prayer.dhuhr(), prayer.asr(), prayer.maghrib(), prayer.isha()] { append(found, clock((*times).time_of(one))); }
+    assert(slices.join(&found, &" ") == expected);
+}
+
+@@test
+def times_agree_with_the_published_timetables(): unit {
+    let position: mutable geographic_position = place(0.0, 0.0);
+    let settings: mutable prayer_settings = settings_for(calculation_method.umm_al_qura_university());
+    let tolerance: mutable int = 0;
+    let days: mutable int = 0;
+    for line in fixture_lines("published_times.txt") {
+        if (line[0] == "@") {
+            position := place_of(&line[2], &line[3]);
+            settings := settings_for(method_of(&line[4]));
+            settings.set_asr_rule(if (line[5] == "hanafi") { asr_rule.hanafi() } else { asr_rule.standard() });
+            settings.set_high_latitude_rule(high_latitude_rule.half_of_night());
+            tolerance := int_of(&line[6]);
+        } else {
+            let date: calendar_date = day_of(int_of(&line[0]), int_of(&line[1]), int_of(&line[2]));
+            let offset: int = int_of(&line[3]);
+            let times: prayer_times = times_at(position, date, offset, settings);
+            match unix_days_from_date(&date) with
+            | some(day) -> {
+                let midnight: int = day * 1440 - offset;
+                for one in [prayer.fajr(), prayer.sunrise(), prayer.dhuhr(), prayer.asr(), prayer.maghrib(), prayer.isha()] {
+                    let difference: int = seconds_of(times.time_of(one)) / 60 - midnight - int_of(&line[4 + prayer_number(one)]);
+                    assert(difference >= 0 - tolerance && difference <= tolerance);
+                }
+            }
+            | none -> { assert(false); };
+            days := days + 1;
+        };
+    }
+    assert(days == 1695);
+}
+
+// A time of the fixture, or `-` where there is none.
+@@track_caller
+def near(time: option date_time, expected: &string, tolerance: int, _place: source_location): unit {
+    match time with
+    | some(found) -> {
+        let difference: int = seconds_of(found) - int_of(expected);
+        assert(difference >= 0 - tolerance && difference <= tolerance);
+    }
+    | none -> { assert(*expected == "-"); };
+}
+
+@@track_caller
+def settings_of(line: &vector string, _place: source_location): prayer_settings {
+    let settings: mutable prayer_settings = settings_for(method_of(&(*line)[0]));
+    settings.set_rounding(minute_rounding.exact());
+    if ((*line)[1] == "hanafi") { settings.set_asr_rule(asr_rule.hanafi()); };
+    match (*line)[2] with
+    | "middle" -> { settings.set_high_latitude_rule(high_latitude_rule.half_of_night()); }
+    | "seventh" -> { settings.set_high_latitude_rule(high_latitude_rule.seventh_of_night()); }
+    | "twilight" -> { settings.set_high_latitude_rule(high_latitude_rule.twilight_angle()); }
+    | _ -> { assert((*line)[2] == "automatic"); };
+    match (*line)[3] with
+    | "latitude" -> { settings.set_polar_rule(polar_rule.nearest_latitude()); }
+    | "day" -> { settings.set_polar_rule(polar_rule.nearest_day()); }
+    | _ -> { assert((*line)[3] == "unresolved"); };
+    match (*line)[4] with
+    | "red" -> { settings.set_twilight_glow(twilight_glow.red()); }
+    | "white" -> { settings.set_twilight_glow(twilight_glow.white()); }
+    | _ -> { assert((*line)[4] == "general"); };
+    done(settings.set_elevation(int_of(&(*line)[5]) as f64));
+    // The night of adhan-js goes from Maghrib to Fajr in every method.
+    settings.set_night_span(night_span.maghrib_to_fajr());
+    return settings;
+}
+
+@@test
+def times_agree_with_adhan_to_the_second(): unit {
+    let days: mutable int = 0;
+    let missing: mutable int = 0;
+    for line in fixture_lines("computed_times.txt") {
+        let settings: prayer_settings = settings_of(&line);
+        let position: geographic_position = place_of(&line[6], &line[7]);
+        let date: calendar_date = day_of(int_of(&line[9]), int_of(&line[10]), int_of(&line[11]));
+        match calculate_prayer_times(&position, &date, int_of(&line[8]), &settings) with
+        | ok(times) -> {
+            let place_in_line: mutable int = 12;
+            for time in [
+                some(times.fajr()), some(times.sunrise()), some(times.dhuhr()), some(times.asr()), some(times.sunset()), some(times.maghrib()),
+                some(times.isha()), times.midnight(), times.last_third()
+            ] {
+                near(time, &line[place_in_line], 1);
+                place_in_line := place_in_line + 1;
+            }
+        }
+        | err(_) -> {
+            for index in 12..21 { assert(line[index] == "-"); }
+            missing := missing + 1;
+        };
+        days := days + 1;
+    }
+    assert(days == 448);
+    assert(missing == 29);
+}
+
+@@test
+def times_agree_with_praytime(): unit {
+    let days: mutable int = 0;
+    for line in fixture_lines("praytime_times.txt") {
+        let settings: mutable prayer_settings = settings_for(method_of(&line[0]));
+        settings.set_rounding(minute_rounding.exact());
+        let date: calendar_date = day_of(int_of(&line[4]), int_of(&line[5]), int_of(&line[6]));
+        let times: prayer_times = times_at(place_of(&line[1], &line[2]), date, int_of(&line[3]), settings);
+        let place_in_line: mutable int = 7;
+        for time in [times.fajr(), times.sunrise(), times.dhuhr(), times.asr(), times.sunset(), times.maghrib(), times.isha()] {
+            near(some(time), &line[place_in_line], 12);
+            place_in_line := place_in_line + 1;
+        }
+        if (line[0] == "jafari") { near(times.midnight(), &line[14], 12); };
+        days := days + 1;
+    }
+    assert(days == 144);
+}
+
+// adhan-js, test/adhan.test.ts.
+@@test
+def timetables_of_the_tests_of_adhan(): unit {
+    let raleigh: geographic_position = place(35.775, -78.6336);
+    let north_america: mutable prayer_settings = settings_for(calculation_method.north_america());
+    north_america.set_asr_rule(asr_rule.hanafi());
+    timetable(&times_at(raleigh, day_of(2015, 7, 12), -240, north_america), "04:42 06:08 13:21 18:22 20:32 21:57");
+    let league: mutable prayer_settings = settings_for(calculation_method.muslim_world_league());
+    timetable(&times_at(raleigh, day_of(2015, 12, 1), -300, league), "05:35 07:06 12:05 14:42 17:01 18:26");
+    for one in [prayer.fajr(), prayer.sunrise(), prayer.dhuhr(), prayer.asr(), prayer.maghrib(), prayer.isha()] {
+        done(league.set_adjustment(one, 10));
+        assert(league.adjustment(one) == 10);
+    }
+    timetable(&times_at(raleigh, day_of(2015, 12, 1), -300, league), "05:45 07:16 12:15 14:52 17:11 18:36");
+    let committee: mutable prayer_settings = settings_for(calculation_method.moonsighting_committee());
+    timetable(&times_at(raleigh, day_of(2016, 1, 31), -300, committee), "05:48 07:16 12:33 15:19 17:43 19:05");
+    committee.set_asr_rule(asr_rule.hanafi());
+    timetable(&times_at(place(59.9094, 10.7349), day_of(2016, 1, 1), 60, committee), "07:34 09:19 12:25 13:35 15:25 17:02");
+    let turkey: prayer_settings = settings_for(calculation_method.turkey());
+    timetable(&times_at(place(41.005616, 28.97638), day_of(2020, 4, 16), 180, turkey), "04:44 06:16 13:09 16:52 19:52 21:19");
+    let egypt: prayer_settings = settings_for(calculation_method.egyptian_authority());
+    timetable(&times_at(place(30.028703, 31.249528), day_of(2020, 1, 1), 120, egypt), "05:18 06:51 11:59 14:47 17:06 18:29");
+    let singapore: prayer_settings = settings_for(calculation_method.singapore());
+    timetable(&times_at(place(3.7333333333, 101.3833333333), day_of(2021, 6, 14), 480, singapore), "05:41 07:05 13:16 16:42 19:25 20:41");
+}
+
+// adhan-js, test/adhan.test.ts, for Edinburgh. With 18 and 17 degrees there is no twilight in June, so without a limit there
+// is no time to give.
+@@test
+def high_latitudes_follow_the_rule(): unit {
+    let edinburgh: geographic_position = place(55.983226, -3.216649);
+    let settings: mutable prayer_settings = settings_for(calculation_method.muslim_world_league());
+    let june: calendar_date = day_of(2020, 6, 15);
+    timetable(&times_at(edinburgh, june, 60, settings), "03:31 04:26 13:14 17:46 22:01 22:56");
+    settings.set_high_latitude_rule(high_latitude_rule.half_of_night());
+    timetable(&times_at(edinburgh, june, 60, settings), "01:14 04:26 13:14 17:46 22:01 01:14");
+    settings.set_high_latitude_rule(high_latitude_rule.seventh_of_night());
+    timetable(&times_at(edinburgh, june, 60, settings), "03:31 04:26 13:14 17:46 22:01 22:56");
+    settings.set_high_latitude_rule(high_latitude_rule.twilight_angle());
+    timetable(&times_at(edinburgh, june, 60, settings), "02:31 04:26 13:14 17:46 22:01 23:50");
+    settings.set_high_latitude_rule(high_latitude_rule.no_limit());
+    assert(failure_at(edinburgh, june, 60, settings) == "the sun does not go down to the angle of Fajr or Isha at this place on this day");
+    // In December the angles are reached, and no limit changes them: computed with adhan-js.
+    timetable(&times_at(edinburgh, day_of(2020, 12, 15), 0, settings), "06:16 08:38 12:09 13:25 15:38 17:52");
+}
+
+// Computed with adhan-js, with an interval of 120 minutes on the days that Umm al-Qura counts to Ramadan.
+@@test
+def isha_of_umm_al_qura_is_later_in_ramadan(): unit {
+    let makkah: geographic_position = place(21.4225241, 39.8261818);
+    let settings: mutable prayer_settings = settings_for(calculation_method.umm_al_qura_university());
+    timetable(&times_at(makkah, day_of(2026, 2, 17), 180, settings), "05:33 06:50 12:35 15:53 18:19 19:49");
+    timetable(&times_at(makkah, day_of(2026, 2, 18), 180, settings), "05:33 06:49 12:35 15:53 18:20 20:20");
+    assert(clock(times_at(makkah, day_of(2026, 3, 19), 180, settings).isha()) == "20:31");
+    assert(clock(times_at(makkah, day_of(2026, 3, 20), 180, settings).isha()) == "20:02");
+    // Where the moon was seen a day later, Ramadan begins on the 19th.
+    done(settings.set_hijri_adjustment(-1));
+    assert(clock(times_at(makkah, day_of(2026, 2, 18), 180, settings).isha()) == "19:50");
+    assert(clock(times_at(makkah, day_of(2026, 3, 20), 180, settings).isha()) == "20:32");
+    assert(clock(times_at(makkah, day_of(2026, 3, 21), 180, settings).isha()) == "20:02");
+}
+
+@@test
+def ramadan_outside_the_table_is_an_error(): unit {
+    let makkah: geographic_position = place(21.4225241, 39.8261818);
+    let settings: mutable prayer_settings = settings_for(calculation_method.umm_al_qura_university());
+    match calculate_prayer_times(&makkah, &day_of(2077, 11, 17), 180, &settings) with
+    | err(prayer_error.calendar(hijri_error.day_out_of_range)) -> { }
+    | _ -> { assert(false); };
+    // One number for the whole year needs no calendar.
+    done(settings.set_isha_minutes(90, 90));
+    let times: prayer_times = times_at(makkah, day_of(2077, 11, 17), 180, settings);
+    assert(seconds_of(times.isha()) - seconds_of(times.maghrib()) == 5400);
+}
+
+// adhan-js, test/sunnah.test.ts.
+@@test
+def the_night_has_a_middle_and_a_last_third(): unit {
+    let raleigh: prayer_times = times_at(place(35.775, -78.6336), day_of(2015, 7, 12), -240, settings_for(calculation_method.north_america()));
+    assert(clock_or_nothing(raleigh.midnight()) == "00:38");
+    assert(clock_or_nothing(raleigh.last_third()) == "01:59");
+    let committee: prayer_settings = settings_for(calculation_method.moonsighting_committee());
+    let london: prayer_times = times_at(place(51.5074, -0.1278), day_of(2016, 12, 31), 0, committee);
+    assert(clock(london.maghrib()) == "16:04");
+    assert(clock_or_nothing(london.midnight()) == "23:15");
+    assert(clock_or_nothing(london.last_third()) == "01:38");
+    let settings: mutable prayer_settings = settings_for(calculation_method.muslim_world_league());
+    settings.set_high_latitude_rule(high_latitude_rule.half_of_night());
+    let oslo: prayer_times = times_at(place(59.9094, 10.7349), day_of(2016, 7, 1), 120, settings);
+    assert(clock(oslo.maghrib()) == "22:41");
+    assert(clock_or_nothing(oslo.midnight()) == "00:01");
+    assert(clock_or_nothing(oslo.last_third()) == "00:27");
+}
+
+// The three nights of one place, from the definitions: half of the time between their two ends.
+@@test
+def the_night_can_be_measured_otherwise(): unit {
+    let makkah: geographic_position = place(21.4225241, 39.8261818);
+    let settings: mutable prayer_settings = settings_for(calculation_method.tehran());
+    settings.set_rounding(minute_rounding.exact());
+    let tomorrow: prayer_times = times_at(makkah, day_of(2025, 3, 2), 180, settings);
+    for (span, from_sunset, to_sunrise) in [
+        (night_span.maghrib_to_fajr(), false, false), (night_span.sunset_to_fajr(), true, false), (night_span.sunset_to_sunrise(), true, true)
+    ] {
+        settings.set_night_span(span);
+        let times: prayer_times = times_at(makkah, day_of(2025, 3, 1), 180, settings);
+        let start: int = seconds_of(if (from_sunset) { times.sunset() } else { times.maghrib() });
+        let end: int = seconds_of(if (to_sunrise) { tomorrow.sunrise() } else { tomorrow.fajr() });
+        match (times.midnight(), times.last_third()) with
+        | (some(middle), some(third)) -> {
+            // Each of the times lost its part of a second, which can move the middle by one.
+            let half: int = seconds_of(middle) - start - (end - start) / 2;
+            let two_thirds: int = seconds_of(third) - start - (end - start) * 2 / 3;
+            assert(half >= -1 && half <= 1 && two_thirds >= -1 && two_thirds <= 1);
+        }
+        | _ -> { assert(false); };
+    }
+}
+
+// adhan-js, test/sunnah.test.ts, on the day before the clocks of California go forward.
+@@test
+def a_time_zone_gives_each_time_its_offset(): unit {
+    let san_francisco: geographic_position = place(37.7749, -122.4194);
+    let settings: prayer_settings = settings_for(calculation_method.north_america());
+    match load_timezone(&fixture_path(""), &"los_angeles.tzif") with
+    | ok(zone) -> {
+        match calculate_prayer_times_in_timezone(&san_francisco, &day_of(2017, 3, 11), &zone, &settings) with
+        | ok(times) -> {
+            assert(clock(times.fajr()) == "05:14");
+            assert(clock(times.maghrib()) == "18:13");
+            assert(times.fajr().إزاحة_دقائق == -480);
+            assert(clock_or_nothing(times.midnight()) == "23:43");
+            assert(clock_or_nothing(times.last_third()) == "01:33");
+        }
+        | err(_) -> { assert(false); };
+        match calculate_prayer_times_in_timezone(&san_francisco, &day_of(2017, 3, 12), &zone, &settings) with
+        | ok(times) -> {
+            assert(clock(times.fajr()) == "06:13");
+            assert(clock(times.maghrib()) == "19:14");
+            assert(times.fajr().إزاحة_دقائق == -420);
+        }
+        | err(_) -> { assert(false); };
+    }
+    | err(_) -> { assert(false); };
+    // The clocks of London go back at 02:00 on 25 October 2026, after midnight and before the last third.
+    match load_timezone(&fixture_path(""), &"london.tzif") with
+    | ok(zone) -> {
+        match calculate_prayer_times_in_timezone(&place(51.5074, -0.1278), &day_of(2026, 10, 24), &zone, &settings) with
+        | ok(times) -> {
+            assert(times.isha().إزاحة_دقائق == 60);
+            match (times.midnight(), times.last_third()) with
+            | (some(middle), some(third)) -> { assert(middle.إزاحة_دقائق == 60 && third.إزاحة_دقائق == 0); }
+            | _ -> { assert(false); };
+        }
+        | err(_) -> { assert(false); };
+    }
+    | err(_) -> { assert(false); };
+}
+
+// adhan-js: the polar cases of test/adhan.test.ts and test/sunnah.test.ts, the substitutes computed with it.
+@@test
+def without_sunrise_or_sunset_there_is_an_error(): unit {
+    let settings: mutable prayer_settings = settings_for(calculation_method.muslim_world_league());
+    let longyearbyen: geographic_position = place(78.22, 15.65);
+    let june: calendar_date = day_of(2025, 6, 21);
+    assert(failure_at(longyearbyen, june, 120, settings) == "the sun does not set at this place on this day");
+    assert(failure_at(longyearbyen, day_of(2025, 12, 21), 60, settings) == "the sun does not rise at this place on this day");
+    assert(failure_at(place(69.6492, 18.9553), day_of(2025, 12, 21), 60, settings) == "the sun does not rise at this place on this day");
+    assert(failure_at(place(90.0, 0.0), june, 0, settings) == "the sun does not set at this place on this day");
+    assert(failure_at(place(-90.0, 0.0), june, 0, settings) == "the sun does not rise at this place on this day");
+    settings.set_polar_rule(polar_rule.nearest_latitude());
+    let near_place: prayer_times = times_at(longyearbyen, june, 120, settings);
+    timetable(&near_place, "01:34 01:48 13:00 17:55 00:10 00:24");
+    assert(near_place.is_substitute());
+    settings.set_polar_rule(polar_rule.nearest_day());
+    let near_day: prayer_times = times_at(longyearbyen, june, 120, settings);
+    timetable(&near_day, "01:23 01:43 13:00 16:59 23:50 00:10");
+    assert(near_day.is_substitute());
+    assert(!times_at(place(51.5074, -0.1278), june, 60, settings).is_substitute());
+}
+
+// adhan-js, test/sunnah.test.ts: in Arjeplog the sun rises on 3 June 2020 and does not set.
+@@test
+def the_last_night_before_the_midnight_sun_has_no_end(): unit {
+    let arjeplog: geographic_position = place(66.7222444, 17.7189);
+    let settings: prayer_settings = settings_for(calculation_method.muslim_world_league());
+    let times: prayer_times = times_at(arjeplog, day_of(2020, 6, 2), 120, settings);
+    // Computed with adhan-js.
+    timetable(&times, "01:14 01:21 12:48 17:42 00:24 00:30");
+    assert(clock_or_nothing(times.midnight()) == "-");
+    assert(clock_or_nothing(times.last_third()) == "-");
+    assert(failure_at(arjeplog, day_of(2020, 6, 3), 120, settings) == "the sun does not set at this place on this day");
+}
+
+// adhan-js, test/elevation.test.ts, for Antalya: only sunrise and sunset move. The times are computed with it.
+@@test
+def a_high_place_sees_the_sun_longer(): unit {
+    let antalya: geographic_position = place(36.3, 30.1);
+    let settings: mutable prayer_settings = settings_for(calculation_method.turkey());
+    timetable(&times_at(antalya, day_of(2024, 3, 20), 180, settings), "05:37 06:56 13:12 16:38 19:19 20:33");
+    done(settings.set_elevation(450.0));
+    timetable(&times_at(antalya, day_of(2024, 3, 20), 180, settings), "05:37 06:52 13:12 16:38 19:22 20:33");
+}
+
+// The unrounded times are 04:42, 06:07, 13:21, 17:09, 20:32 and 21:57 with their seconds, computed with adhan-js.
+@@test
+def minutes_are_rounded_as_asked(): unit {
+    let raleigh: geographic_position = place(35.775, -78.6336);
+    let settings: mutable prayer_settings = settings_for(calculation_method.north_america());
+    timetable(&times_at(raleigh, day_of(2015, 7, 12), -240, settings), "04:42 06:08 13:21 17:09 20:32 21:57");
+    settings.set_rounding(minute_rounding.up());
+    timetable(&times_at(raleigh, day_of(2015, 7, 12), -240, settings), "04:43 06:08 13:22 17:10 20:33 21:58");
+    settings.set_rounding(minute_rounding.down());
+    timetable(&times_at(raleigh, day_of(2015, 7, 12), -240, settings), "04:42 06:07 13:21 17:09 20:32 21:57");
+}
+
+@@test
+def a_moment_belongs_to_a_prayer(): unit {
+    let times: prayer_times = times_at(place(35.775, -78.6336), day_of(2015, 12, 1), -300, settings_for(calculation_method.muslim_world_league()));
+    let order: vector prayer = [prayer.fajr(), prayer.sunrise(), prayer.dhuhr(), prayer.asr(), prayer.maghrib(), prayer.isha()];
+    match times.current_prayer(seconds_of(times.fajr()) - 1) with | none -> { } | some(_) -> { assert(false); };
+    match times.next_prayer(seconds_of(times.isha())) with | none -> { } | some(_) -> { assert(false); };
+    for index in 0..6 {
+        let begins: int = seconds_of(times.time_of(order[index]));
+        match times.current_prayer(begins) with | some(found) -> { assert(found == order[index]); } | none -> { assert(false); };
+        match times.next_prayer(begins - 1) with | some(found) -> { assert(found == order[index]); } | none -> { assert(false); };
+    }
+}
+
+@@test
+def adjustments_that_mix_the_times_are_refused(): unit {
+    let raleigh: geographic_position = place(35.775, -78.6336);
+    let settings: mutable prayer_settings = settings_for(calculation_method.muslim_world_league());
+    let close: string = "two times in a row are less than five minutes apart";
+    done(settings.set_adjustment(prayer.fajr(), 90));
+    assert(failure_at(raleigh, day_of(2015, 12, 1), -300, settings) == close);
+    // A substitute does not help against an adjustment.
+    settings.set_polar_rule(polar_rule.nearest_latitude());
+    assert(failure_at(raleigh, day_of(2015, 12, 1), -300, settings) == close);
+    done(settings.set_adjustment(prayer.fajr(), 0));
+    done(settings.set_isha_minutes(1, 1));
+    assert(failure_at(raleigh, day_of(2015, 12, 1), -300, settings) == close);
+}
+
+@@track_caller
+def wrong_settings(outcome: result bool, prayer_error, _place: source_location): unit {
+    match outcome with | err(prayer_error.invalid_settings) -> { } | _ -> { assert(false); };
+}
+
+@@test
+def wrong_input_is_refused(): unit {
+    let nothing: f64 = 0.0 / 0.0;
+    for (latitude, longitude) in [(90.1, 0.0), (-90.1, 0.0), (0.0, 180.1), (0.0, -180.1), (nothing, 0.0), (0.0, nothing), (infinity_f64(), 0.0)] {
+        match new_position(latitude, longitude) with | err(prayer_error.invalid_position) -> { } | _ -> { assert(false); };
+    }
+    let makkah: geographic_position = place(21.4225241, 39.8261818);
+    let settings: mutable prayer_settings = settings_for(calculation_method.umm_al_qura_university());
+    for offset in [-721, 841, 10800] { assert(failure_at(makkah, day_of(2026, 1, 1), offset, settings) == "an offset from UTC is from -12 to +14 hours"); }
+    assert(failure_at(makkah, { السنة: 2026, الشهر: 13, اليوم: 1 }, 180, settings) == "the Gregorian date is not valid");
+    for angle in [0.0, -18.0, 30.1, nothing] {
+        wrong_settings(settings.set_fajr_angle(angle));
+        wrong_settings(settings.set_isha_angle(angle));
+        match custom_settings(angle, 18.0) with | err(prayer_error.invalid_settings) -> { } | _ -> { assert(false); };
+        match custom_settings(18.0, angle) with | err(prayer_error.invalid_settings) -> { } | _ -> { assert(false); };
+    }
+    wrong_settings(settings.set_maghrib_angle(-1.0));
+    wrong_settings(settings.set_maghrib_angle(nothing));
+    wrong_settings(settings.set_isha_minutes(0, 90));
+    wrong_settings(settings.set_isha_minutes(90, 721));
+    wrong_settings(settings.set_elevation(-1.0));
+    wrong_settings(settings.set_elevation(nothing));
+    wrong_settings(settings.set_adjustment(prayer.asr(), 721));
+    match settings.set_hijri_adjustment(3) with | err(prayer_error.calendar(hijri_error.invalid_adjustment(3))) -> { } | _ -> { assert(false); };
+    // What was refused changed nothing.
+    assert(settings.fajr_angle() == 18.5 && settings.isha_angle() == 0.0 && settings.maghrib_angle() == 0.0);
+    assert(settings.isha_minutes() == 90 && settings.ramadan_isha_minutes() == 120 && settings.elevation() == 0.0);
+    assert(settings.adjustment(prayer.asr()) == 0 && settings.hijri_adjustment() == 0);
+}
+
+@@test
+def settings_can_be_made_by_hand(): unit {
+    match custom_settings(18.5, 17.0) with
+    | ok(made) -> {
+        let settings: mutable prayer_settings = made;
+        assert(settings.fajr_angle() == 18.5 && settings.isha_angle() == 17.0);
+        assert(settings.method_margin(prayer.dhuhr()) == 0);
+        done(settings.set_isha_minutes(75, 105));
+        assert(settings.isha_angle() == 0.0 && settings.isha_minutes() == 75 && settings.ramadan_isha_minutes() == 105);
+        done(settings.set_isha_angle(15.0));
+        assert(settings.isha_angle() == 15.0 && settings.isha_minutes() == 0 && settings.ramadan_isha_minutes() == 0);
+        done(settings.set_maghrib_angle(4.0));
+        done(settings.set_maghrib_angle(0.0));
+        assert(settings.maghrib_angle() == 0.0);
+    }
+    | err(_) -> { assert(false); };
+    assert(settings_for(calculation_method.dubai()).method_margin(prayer.sunrise()) == -3);
+}

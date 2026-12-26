@@ -1,0 +1,168 @@
+// Hijri dates written and read. The names and the patterns are those of the Unicode CLDR 49.1.0, ca-islamic.json and
+// ca-gregorian.json of ar and en. 1 Ramadan 1447 was Wednesday 18 February 2026, by the month table of hijridate 2.7.0.
+import std.panicking;
+import std.panic.location;
+import std.slice.join;
+import std.string.from_bytes;
+import hijri;
+
+@@track_caller
+def date_of(year: int, month: int, day: int, _place: source_location): hijri_date {
+    match umm_al_qura_calendar().new_date(year, month, day) with | ok(date) -> { return date; } | err(_) -> { panic("not a date"); };
+}
+
+def text_of(outcome: result string, hijri_error): string {
+    return match outcome with | ok(text) -> text | err(error) -> error.message(text_language.english());
+}
+
+@@track_caller
+def written(style: date_style, arabic: string, english: string, _place: source_location): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let date: hijri_date = date_of(1447, 9, 1);
+    assert(text_of(format_hijri_date(&calendar, &date, text_language.arabic(), style)) == arabic);
+    assert(text_of(format_hijri_date(&calendar, &date, text_language.english(), style)) == english);
+}
+
+@@test
+def dates_are_written_in_the_styles_of_cldr(): unit {
+    // U+200F, the right-to-left mark.
+    let mark: string = from_bytes(&[0xE2, 0x80, 0x8F]);
+    written(date_style.short(), join(&["١", "/٩", "/١٤٤٧ هـ"], &mark), "9/1/1447 AH");
+    written(date_style.medium(), "١ رمضان ١٤٤٧ هـ", "Ram. 1, 1447 AH");
+    written(date_style.long(), "١ رمضان ١٤٤٧ هـ", "Ramadan 1, 1447 AH");
+    written(date_style.full(), "الأربعاء، ١ رمضان ١٤٤٧ هـ", "Wednesday, Ramadan 1, 1447 AH");
+}
+
+@@test
+def digits_can_be_chosen(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let date: hijri_date = date_of(1447, 9, 1);
+    assert(text_of(format_hijri_date(&calendar, &date)) == "١ رمضان ١٤٤٧ هـ");
+    assert(text_of(format_hijri_date(&calendar, &date, digits: date_digits.latin())) == "1 رمضان 1447 هـ");
+    assert(text_of(format_hijri_date(&calendar, &date, text_language.english(), digits: date_digits.arabic_indic())) == "Ramadan ١, ١٤٤٧ AH");
+}
+
+@@track_caller
+def with_pattern(pattern: string, language: text_language, expected: string, _place: source_location): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    assert(text_of(format_hijri_date_with_pattern(&calendar, &date_of(1447, 9, 1), &pattern, language)) == expected);
+}
+
+@@test
+def dates_are_written_by_a_pattern(): unit {
+    let english: text_language = text_language.english();
+    let arabic: text_language = text_language.arabic();
+    with_pattern("yyyy-MM-dd", english, "1447-09-01");
+    with_pattern("yyyy/MM/dd", arabic, "١٤٤٧/٠٩/٠١");
+    with_pattern("EEE d MMM y", english, "Wed 1 Ram. 1447");
+    with_pattern("EEEE d MMMM", arabic, "الأربعاء ١ رمضان");
+    with_pattern("d 'of' MMMM", english, "1 of Ramadan");
+    with_pattern("d 'o''clock' ''G''", english, "1 o'clock 'AH'");
+    with_pattern("", english, "");
+    with_pattern("يوم d", arabic, "يوم ١");
+    for wrong in ["h", "MMMMM", "ddd", "yyyyy", "GG", "EEEEE", "'open", "Y"] { with_pattern(wrong, english, "the date pattern is not valid"); }
+}
+
+@@test
+def a_date_of_another_calendar_is_not_written(): unit {
+    // Rabi I 1434 has 30 days in the tabular calendar and 29 in that of Umm al-Qura.
+    match tabular_calendar().new_date(1434, 3, 30) with
+    | ok(date) -> {
+        assert(text_of(format_hijri_date(&umm_al_qura_calendar(), &date)) == "the month has no day 30");
+        assert(text_of(format_hijri_date(&tabular_calendar(), &date)) == "٣٠ ربيع الأول ١٤٣٤ هـ");
+    }
+    | err(_) -> { assert(false); };
+}
+
+@@track_caller
+def reads(text: string, language: text_language, year: int, month: int, day: int, _place: source_location): unit {
+    match parse_hijri_date(&umm_al_qura_calendar(), &text, language) with
+    | ok(date) -> { assert(date.year() == year && date.month() == month && date.day() == day); }
+    | err(error) -> { panic(error.message(text_language.english())); };
+}
+
+@@track_caller
+def refuses(text: string, message: &string, _place: source_location): unit {
+    match parse_hijri_date(&umm_al_qura_calendar(), &text) with
+    | ok(_) -> { assert(false); }
+    | err(error) -> { assert(error.message(text_language.english()) == *message); };
+}
+
+@@test
+def every_written_date_is_read_again(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    for month in 1..13 {
+        let date: hijri_date = date_of(1447, month, 12);
+        for language in [text_language.arabic(), text_language.english()] {
+            for style in [date_style.short(), date_style.medium(), date_style.long(), date_style.full()] {
+                for digits in [date_digits.arabic_indic(), date_digits.latin()] {
+                    reads(text_of(format_hijri_date(&calendar, &date, language, style, digits)), language, 1447, month, 12);
+                }
+            }
+        }
+    }
+}
+
+@@test
+def the_spellings_that_people_use_are_read(): unit {
+    let arabic: text_language = text_language.arabic();
+    let english: text_language = text_language.english();
+    reads("1 رمضان 1447", arabic, 1447, 9, 1);
+    reads("١ رَمَضان ١٤٤٧هـ", arabic, 1447, 9, 1);
+    reads("۱ رمضان ۱۴۴۷ هجري", arabic, 1447, 9, 1);
+    reads("  الاربعاء 1 رمضان، 1447  ", arabic, 1447, 9, 1);
+    reads("1447 رمضان 1", arabic, 1447, 9, 1);
+    reads("5 ربيع الثاني 1447", arabic, 1447, 4, 5);
+    reads("5 ربيع الاخر 1447", arabic, 1447, 4, 5);
+    reads("5 جمادى الثانية 1447", arabic, 1447, 6, 5);
+    reads("5 جمادي الاولي 1447", arabic, 1447, 5, 5);
+    reads("5 ذي القعدة 1447", arabic, 1447, 11, 5);
+    reads("5 ذي الحجه 1447", arabic, 1447, 12, 5);
+    // The names of hijridate, src/hijridate/locales.py.
+    for (name, month) in [
+        ("Muharram", 1), ("Safar", 2), ("Rabi' al-Awwal", 3), ("Rabi' al-Thani", 4), ("Jumada al-Ula", 5), ("Jumada al-Akhirah", 6),
+        ("Rajab", 7), ("Sha'ban", 8), ("Ramadan", 9), ("Shawwal", 10), ("Dhu al-Qa'dah", 11), ("Dhu al-Hijjah", 12)
+    ] {
+        reads(concat3(&"5 ", &name, &" 1447"), arabic, 1447, month, 5);
+        reads(concat(&name, &" 5, 1447 AH"), english, 1447, month, 5);
+    }
+    reads("WEDNESDAY 1 ramadan 1447 ah", english, 1447, 9, 1);
+}
+
+@@test
+def numbers_have_the_order_of_the_language(): unit {
+    let arabic: text_language = text_language.arabic();
+    let english: text_language = text_language.english();
+    reads("1447-09-01", arabic, 1447, 9, 1);
+    reads("1447/9/1", english, 1447, 9, 1);
+    reads("5/9/1447", arabic, 1447, 9, 5);
+    reads("5/9/1447", english, 1447, 5, 9);
+    reads("٥/٩/١٤٤٧", arabic, 1447, 9, 5);
+    reads("5.9.1447 هـ", arabic, 1447, 9, 5);
+}
+
+@@test
+def text_that_is_no_date_is_refused(): unit {
+    let bad: string = "the text is not a Hijri date";
+    for text in [
+        "", " ", "1447", "رمضان", "1 رمضان", "رمضان 1447", "1 رمضان 1447 2", "1 يناير 1447", "رمضان رمضان 1447", "1//9/1447", "-1/9/1447",
+        "1/9/1447/", "1/9/1447-", "1 1447 رمضان", "1/1447/9", "123 رمضان 1447", "1447/9/123", "1/9/14470", "هـ 1 رمضان 1447",
+        "1 رمضان 1447 الأربعاء", "1 رمضان 1447 هـ هـ", "1 + 9 1447", "جمادى 1 1447", "ربيع 1 1447"
+    ] { refuses(text, &bad); }
+    refuses(from_bytes(&[0x31, 0xFF, 0x32]), &bad);
+    refuses("الخميس 1 رمضان 1447", &"the text names another weekday than that of its date");
+    refuses("1 رمضان 1547", &"the year 1547 is outside the calendar's years 1343 to 1500");
+    // A short year is a year of the first century, never one of this.
+    refuses("1/9/47", &"the year 47 is outside the calendar's years 1343 to 1500");
+    refuses("30/3/1434", &"the month has no day 30");
+    refuses("1/13/1447", &"there is no Hijri month 13");
+}
+
+@@test
+def names_are_given_alone(): unit {
+    match hijri_month_name(6, text_language.arabic()) with | some(name) -> { assert(name == "جمادى الآخرة"); } | none -> { assert(false); };
+    match hijri_month_name(12, text_language.english(), abbreviated: true) with | some(name) -> { assert(name == "Dhuʻl-H."); } | none -> { assert(false); };
+    for month in [0, 13] { match hijri_month_name(month, text_language.arabic()) with | some(_) -> { assert(false); } | none -> { }; }
+    assert(era_name(text_language.arabic()) == "هـ");
+    assert(era_name(text_language.english()) == "AH");
+}

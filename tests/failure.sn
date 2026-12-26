@@ -1,0 +1,31 @@
+// The package's errors as the standard error type. What is expected is the package's own: a domain, a kind and two texts.
+import std.panicking;
+import std.panic.location;
+import std.error.failure;
+import hijri;
+import hijri.failure;
+
+@@track_caller
+def becomes(converted: Error, kind: string, arabic: string, _place: source_location): unit {
+    assert(error_is(&converted, &"hijri", &kind));
+    assert(error_message(&converted) == arabic);
+}
+
+@@test
+def calendar_errors_have_a_kind(): unit {
+    match umm_al_qura_calendar().new_date(1501, 1, 1) with
+    | err(error) -> { becomes(error_from_hijri_error(&error), "سنة_خارج_المدى", error.message(text_language.arabic())); }
+    | ok(_) -> { assert(false); };
+    match parse_hijri_date(&umm_al_qura_calendar(), &"tomorrow") with
+    | err(error) -> { becomes(error_from_hijri_error(&error), "نص_غير_صالح", error.message(text_language.arabic())); }
+    | ok(_) -> { assert(false); };
+}
+
+@@test
+def prayer_errors_have_a_kind(): unit {
+    match new_position(91.0, 0.0) with
+    | err(error) -> { becomes(error_from_prayer_error(&error), "موقع_غير_صالح", "خط العرض بين -90 و90 وخط الطول بين -180 و180"); }
+    | ok(_) -> { assert(false); };
+    let inner: prayer_error = prayer_error.calendar(hijri_error.day_out_of_range());
+    becomes(error_from_prayer_error(&inner), "التقويم", hijri_error.day_out_of_range().message(text_language.arabic()));
+}

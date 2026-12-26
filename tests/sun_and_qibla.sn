@@ -1,0 +1,72 @@
+// The sun and the direction of the Kaaba. The numbers come from:
+// - The worked examples of Meeus, «Astronomical Algorithms», pages 88 and 165, an altitude with its known answer, and the
+//   times of the United States Naval Observatory for Raleigh, all as test/astronomical.test.ts of adhan-js has them.
+// - test/qibla.test.ts of adhan-js.
+// - Distances computed with Turf 7.5.1 (packages/turf-distance), from the same coordinates of the Kaaba.
+import std.panicking;
+import std.panic.location;
+import std.num.f64;
+import hijri;
+import hijri.solar;
+
+@@track_caller
+def close(found: f64, expected: f64, tolerance: f64, _place: source_location): unit { assert(abs_f64(found - expected) <= tolerance); }
+
+@@track_caller
+def place(latitude: f64, longitude: f64, _place: source_location): geographic_position {
+    match new_position(latitude, longitude) with | ok(position) -> { return position; } | err(_) -> { panic("not a place"); };
+}
+
+// Page 165: 13 October 1992 at 0h, the day 8321 after 1 January 1970.
+@@test
+def the_sun_of_the_worked_example(): unit {
+    let sun: sun_position = sun_position_on_day(8321);
+    close(sun.declination(), -7.78507, 0.00005);
+    close(sun.right_ascension(), 198.38083, 0.00005);
+}
+
+// Page 88: 10 April 1987 at 0h, the day 6308.
+@@test
+def the_sidereal_time_of_the_worked_example(): unit { close(sun_position_on_day(6308).sidereal_time(), 197.6922295833, 0.0001); }
+
+// adhan-js, «Calculate the Altitude Of Celestial Body».
+@@test
+def the_altitude_of_a_body(): unit { close(altitude_of_body(38.0 + 55.0 / 60.0 + 17.0 / 3600.0, -6.71992222, 64.352133), 15.1249, 0.0001); }
+
+// The Naval Observatory gives minutes. 12 July 2015 at Raleigh, from noon by a clock 4 hours behind UTC.
+@@test
+def the_sun_of_raleigh(): unit {
+    let day: solar_day = new_solar_day(35.0 + 47.0 / 60.0, 0.0 - 78.0 - 39.0 / 60.0, 0.0, 1436716800.0);
+    close(day.noon(), 1436721600.0, 60.0);
+    for (time, expected) in [
+        (day.twilight(6.0, false), 1436693880.0), (day.sunrise(), 1436695680.0), (day.sunset(), 1436747520.0), (day.twilight(6.0, true), 1436749320.0)
+    ] { match time with | some(seconds) -> { close(seconds, expected, 60.0); } | none -> { assert(false); }; }
+    assert(!day.is_polar_night());
+}
+
+@@test
+def the_direction_of_the_kaaba(): unit {
+    for (latitude, longitude, expected) in [
+        (38.9072, -77.0369, 56.56), (40.7128, -74.0059, 58.4817), (37.7749, -122.4194, 18.8438), (61.2181, -149.9003, 350.883),
+        (-33.8688, 151.2093, 277.4996), (-36.8485, 174.7633, 261.197), (51.5074, -0.1278, 118.987), (48.8566, 2.3522, 119.163),
+        (59.9139, 10.7522, 139.0278), (33.7294, 73.0931, 255.882), (35.6895, 139.6917, 293.021)
+    ] { close(qibla_direction(&place(latitude, longitude)), expected, 0.001); }
+}
+
+// On the meridian of the Kaaba it is due north from the south, and due south from the north.
+@@test
+def the_direction_along_the_meridian(): unit {
+    close(qibla_direction(&place(0.0, 39.8261818)), 0.0, 0.000001);
+    close(qibla_direction(&place(60.0, 39.8261818)), 180.0, 0.000001);
+}
+
+@@test
+def the_distance_to_the_kaaba(): unit {
+    for (latitude, longitude, meters) in [
+        (21.4225241, 39.8261818, 0.0), (30.0444, 31.2357, 1287214.731), (41.0082, 28.9784, 2405066.728), (24.8607, 67.0011, 2800052.751),
+        (-6.1751, 106.8272, 7916706.557), (51.5074, -0.1278, 4793778.487), (43.6532, -79.3832, 10495845.664), (-33.8688, 151.2093, 13236276.678),
+        (-18.1416, 178.4419, 15681691.632), (-13.8333, -171.7667, 16569380.658), (78.2232, 15.6267, 6442267.607)
+    ] { close(distance_to_kaaba(&place(latitude, longitude)), meters, 0.01); }
+    // The opposite point is half of a great circle away: pi times the mean radius of 6371008.8 meters.
+    close(distance_to_kaaba(&place(-21.4225241, -140.1738182)), 20015114.442, 0.5);
+}

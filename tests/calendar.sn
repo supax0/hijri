@@ -1,0 +1,327 @@
+// Conversions, lengths and arithmetic of the Hijri calendars. The numbers come from:
+// - fixtures/umm_al_qura.txt: 1892 printed dates of the Umm al-Qura calendar, the test data of hijridate 2.7.0
+//   (tests/integration/fixtures), and tests/unit/test_convert.py of the same package.
+// - fixtures/tabular.txt: the tests of ICU4X, components/calendar/src/cal/hijri.rs.
+// - ICU, source/test/intltest/caltest.cpp: TestIslamicUmAlQura and testIslamicTabularDates.
+// - NodaTime, IslamicCalendarSystemTest.cs, and Joda-Time, TestIslamicChronology.java.
+// The time zone in fixtures/los_angeles.tzif is of the tz database, release 2026f.
+import std.panicking;
+import std.panic.location;
+import std.env.environment;
+from std.path import join;
+import std.fs.read_file;
+import std.num;
+import std.string.from_bytes;
+import std.str.transform;
+import datetime.calendar;
+import datetime.timezone;
+import hijri;
+
+def fixture_path(name: string): string {
+    let base: mutable string = ".";
+    match get_environment_variable(&"SUPAX_MANIFEST_DIR") with | ok(some(folder)) -> { base := folder; } | _ -> { };
+    return join(&join(&base, &"tests/fixtures"), &name);
+}
+
+// The lines of a fixture, each split at its spaces, without the comments.
+def fixture_lines(name: string): vector vector string {
+    let lines: mutable vector vector string = [];
+    match read_bytes(&fixture_path(name)) with
+    | err(_) -> { panic("a fixture is missing"); }
+    | ok(bytes) -> {
+        for line in split(&from_bytes(&bytes), &"\n") {
+            if (line != "" && line[0] != 0x23) { append(lines, split(&line, &" ")); };
+        }
+    };
+    return lines;
+}
+
+@@track_caller
+def int_of(text: &string, _place: source_location): int {
+    match parse_int(text) with | ok(value) -> { return value; } | err(_) -> { panic("not a number"); };
+}
+
+@@track_caller
+def gregorian(year: int, month: int, day: int, _place: source_location): calendar_date {
+    match new_calendar_date(year, month as uint, day as uint) with | some(date) -> { return date; } | none -> { panic("not a date"); };
+}
+
+@@track_caller
+def valid(outcome: result hijri_date, hijri_error, _place: source_location): hijri_date {
+    match outcome with | ok(date) -> { return date; } | err(error) -> { panic(error.message(text_language.english())); };
+}
+
+@@track_caller
+def number(outcome: result int, hijri_error, _place: source_location): int {
+    match outcome with | ok(value) -> { return value; } | err(error) -> { panic(error.message(text_language.english())); };
+}
+
+def failure(outcome: result hijri_date, hijri_error): string {
+    return match outcome with | ok(_) -> "" | err(error) -> error.message(text_language.english());
+}
+
+@@track_caller
+def is_date(date: hijri_date, year: int, month: int, day: int, _place: source_location): unit {
+    assert(date.year() == year && date.month() == month && date.day() == day);
+}
+
+// Both ways, by the count of days and by the Gregorian date.
+@@track_caller
+def same_day(calendar: &hijri_calendar, year: int, month: int, day: int, date: calendar_date, _place: source_location): unit {
+    is_date(valid((*calendar).from_gregorian(&date)), year, month, day);
+    match (*calendar).to_gregorian(&valid((*calendar).new_date(year, month, day))) with
+    | ok(back) -> { assert(back.السنة == date.السنة && back.الشهر == date.الشهر && back.اليوم == date.اليوم); }
+    | err(_) -> { assert(false); };
+}
+
+@@test
+def umm_al_qura_agrees_with_every_printed_date(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let count: mutable int = 0;
+    for line in fixture_lines("umm_al_qura.txt") {
+        let year: int = int_of(&line[0]);
+        let month: int = int_of(&line[1]);
+        let day: int = int_of(&line[2]);
+        same_day(&calendar, year, month, day, gregorian(int_of(&line[3]), int_of(&line[4]), int_of(&line[5])));
+        count := count + 1;
+    }
+    assert(count == 1892);
+}
+
+// The first and the last day of the table are those of hijridate, src/hijridate/ummalqura.py.
+@@test
+def umm_al_qura_has_every_day_of_its_range_once(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    same_day(&calendar, 1343, 1, 1, gregorian(1924, 8, 1));
+    same_day(&calendar, 1500, 12, 30, gregorian(2077, 11, 16));
+    let day: mutable int = number(calendar.to_unix_days(&valid(calendar.new_date(1343, 1, 1))));
+    for year in 1343..1501 {
+        for month in 1..13 {
+            let days: int = number(calendar.days_in_month(year, month));
+            assert(days >= 28 && days <= 31);
+            for date_day in 1..days + 1 {
+                is_date(valid(calendar.from_unix_days(day)), year, month, date_day);
+                day := day + 1;
+            }
+            assert(!calendar.is_valid(year, month, days + 1));
+        }
+    }
+    assert(failure(calendar.from_unix_days(day)) == "the day is outside the calendar's range");
+}
+
+// hijridate, tests/unit/test_convert.py.
+@@test
+def one_umm_al_qura_date_in_every_detail(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let date: hijri_date = valid(calendar.new_date(1410, 8, 13));
+    same_day(&calendar, 1410, 8, 13, gregorian(1990, 3, 10));
+    assert(number(calendar.days_in_year(1410)) == 355);
+    assert(number(calendar.days_in_month(1410, 8)) == 29);
+    // The Julian day 2447961, of which 2440588 begins 1970.
+    assert(number(calendar.to_unix_days(&date)) == 2447961 - 2440588);
+    match calendar.weekday(&date) with | ok(weekday.saturday) -> { } | _ -> { assert(false); };
+    match calendar.is_leap_year(1410) with | ok(leap) -> { assert(leap); } | err(_) -> { assert(false); };
+}
+
+// ICU, caltest.cpp, the table guMappings and the test of a month with 29 days.
+@@test
+def umm_al_qura_years_begin_as_in_icu(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    for (year, gregorian_year, month, day) in [
+        (1440, 2018, 9, 11), (1441, 2019, 8, 31), (1442, 2020, 8, 20), (1443, 2021, 8, 9), (1444, 2022, 7, 30), (1445, 2023, 7, 19),
+        (1446, 2024, 7, 7), (1447, 2025, 6, 26), (1448, 2026, 6, 16), (1449, 2027, 6, 6), (1450, 2028, 5, 25)
+    ] { same_day(&calendar, year, 1, 1, gregorian(gregorian_year, month, day)); }
+    assert(!calendar.is_valid(1434, 3, 30));
+    assert(calendar.is_valid(1434, 4, 30));
+    same_day(&calendar, 1444, 4, 7, gregorian(2022, 11, 1));
+    assert(number(calendar.day_of_year(&valid(calendar.new_date(1444, 4, 7)))) == 95);
+}
+
+@@test
+def dates_outside_the_table_are_errors(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    assert(failure(calendar.new_date(1342, 12, 29)) == "the year 1342 is outside the calendar's years 1343 to 1500");
+    assert(failure(calendar.new_date(1501, 1, 1)) == "the year 1501 is outside the calendar's years 1343 to 1500");
+    assert(failure(calendar.new_date(1410, 0, 1)) == "there is no Hijri month 0");
+    assert(failure(calendar.new_date(1410, 13, 1)) == "there is no Hijri month 13");
+    assert(failure(calendar.new_date(1410, 8, 0)) == "the month has no day 0");
+    assert(failure(calendar.new_date(1410, 8, 30)) == "the month has no day 30");
+    let out: string = "the day is outside the calendar's range";
+    assert(failure(calendar.from_gregorian(&gregorian(1924, 7, 31))) == out);
+    assert(failure(calendar.from_gregorian(&gregorian(2077, 11, 17))) == out);
+    assert(failure(calendar.from_unix_days(9223372036854775807)) == out);
+    assert(failure(calendar.from_unix_days(-9223372036854775807)) == out);
+    assert(failure(calendar.from_unix_seconds(9223372036854775807, 0)) == out);
+    assert(failure(calendar.from_gregorian(& { السنة: 2026, الشهر: 2, اليوم: 30 })) == "the Gregorian date is not valid");
+    assert(failure(calendar.from_unix_seconds(0, 1440)) == "the offset from UTC is not valid");
+    match calendar.days_in_year(1501) with | ok(_) -> { assert(false); } | err(_) -> { };
+    match calendar.is_leap_year(1342) with | ok(_) -> { assert(false); } | err(_) -> { };
+}
+
+@@test
+def tabular_dates_agree_with_icu4x(): unit {
+    let civil: hijri_calendar = tabular_calendar();
+    let astronomical: hijri_calendar = tabular_calendar(epoch: tabular_epoch.astronomical());
+    let count: mutable int = 0;
+    for line in fixture_lines("tabular.txt") {
+        let calendar: &hijri_calendar = if (line[0] == "civil") { &civil } else { &astronomical };
+        let day: int = int_of(&line[4]);
+        let date: hijri_date = valid((*calendar).from_unix_days(day));
+        is_date(date, int_of(&line[1]), int_of(&line[2]), int_of(&line[3]));
+        assert(number((*calendar).to_unix_days(&date)) == day);
+        count := count + 1;
+    }
+    assert(count == 54);
+}
+
+// The lists of Joda-Time, TestIslamicChronology.java lines 153 to 206, for two cycles.
+@@test
+def leap_years_follow_the_pattern(): unit {
+    for (pattern, years) in [
+        (leap_pattern.base_15(), [2, 5, 7, 10, 13, 15, 18, 21, 24, 26, 29]), (leap_pattern.base_16(), [2, 5, 7, 10, 13, 16, 18, 21, 24, 26, 29]),
+        (leap_pattern.indian(), [2, 5, 8, 10, 13, 16, 19, 21, 24, 27, 29]), (leap_pattern.habash_al_hasib(), [2, 5, 8, 11, 13, 16, 19, 21, 24, 27, 30])
+    ] {
+        let calendar: hijri_calendar = tabular_calendar(pattern: pattern);
+        // Friday 16 July 622 of the Julian calendar.
+        let day: mutable int = -492148;
+        for year in 1..61 {
+            let leap: mutable bool = false;
+            for one in &years { if (*one == (year - 1) % 30 + 1) { leap := true; }; }
+            is_date(valid(calendar.from_unix_days(day)), year, 1, 1);
+            assert(number(calendar.days_in_year(year)) == (if (leap) { 355 } else { 354 }));
+            assert(number(calendar.days_in_month(year, 12)) == (if (leap) { 30 } else { 29 }));
+            day := day + number(calendar.days_in_year(year));
+        }
+        // The last year ends in the last Gregorian year of the datetime package.
+        match calendar.to_gregorian(&valid(calendar.new_date(9665, 12, 29))) with
+        | ok(date) -> { assert(date.السنة == 9999); }
+        | err(_) -> { assert(false); };
+        assert(!calendar.is_valid(9666, 1, 1));
+        assert(!calendar.is_valid(0, 12, 29));
+    }
+}
+
+// NodaTime, the methods SampleDate1 to SampleDate3 and its remarks on the epochs, and Joda-Time, testFieldConstructor.
+@@test
+def tabular_dates_agree_with_other_libraries(): unit {
+    let calendar: hijri_calendar = tabular_calendar();
+    same_day(&calendar, 1364, 12, 6, gregorian(1945, 11, 12));
+    assert(number(calendar.day_of_year(&valid(calendar.new_date(1364, 12, 6)))) == 331);
+    match calendar.weekday(&valid(calendar.new_date(1364, 12, 6))) with | ok(weekday.monday) -> { } | _ -> { assert(false); };
+    same_day(&calendar, 1426, 10, 24, gregorian(2005, 11, 26));
+    assert(number(calendar.day_of_year(&valid(calendar.new_date(1426, 10, 24)))) == 290);
+    assert(number(calendar.day_of_year(&valid(calendar.new_date(1426, 12, 24)))) == 349);
+    is_date(valid(calendar.from_unix_days(0)), 1389, 10, 22);
+    is_date(valid(tabular_calendar(tabular_epoch.astronomical()).from_unix_days(0)), 1389, 10, 23);
+    // ICU, caltest.cpp: 1 November 2022.
+    same_day(&calendar, 1444, 4, 6, gregorian(2022, 11, 1));
+    same_day(&tabular_calendar(tabular_epoch.astronomical()), 1444, 4, 7, gregorian(2022, 11, 1));
+}
+
+@@test
+def every_tabular_day_of_a_cycle_goes_both_ways(): unit {
+    for epoch in [tabular_epoch.civil(), tabular_epoch.astronomical()] {
+        let calendar: hijri_calendar = tabular_calendar(epoch);
+        let first: int = number(calendar.to_unix_days(&valid(calendar.new_date(1441, 1, 1))));
+        assert(number(calendar.to_unix_days(&valid(calendar.new_date(1471, 1, 1)))) - first == 10631);
+        for day in first..first + 10631 { assert(number(calendar.to_unix_days(&valid(calendar.from_unix_days(day)))) == day); }
+    }
+}
+
+// The lengths are those of the table: Rabi I 1434 has 29 days and Rabi II 30, Ramadan 1447 has 30, and its last month 29.
+@@test
+def days_months_and_years_are_added(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let date: hijri_date = valid(calendar.new_date(1434, 4, 30));
+    is_date(valid(calendar.add_days(&date, 1)), 1434, 5, 1);
+    is_date(valid(calendar.add_days(&date, -30)), 1434, 3, 29);
+    is_date(valid(calendar.add_days(&valid(calendar.new_date(1447, 12, 29)), 1)), 1448, 1, 1);
+    is_date(valid(calendar.add_months(&date, -1)), 1434, 3, 29);
+    is_date(valid(calendar.add_months(&date, 0)), 1434, 4, 30);
+    is_date(valid(calendar.add_months(&date, 9)), 1435, 1, 30);
+    is_date(valid(calendar.add_months(&valid(calendar.new_date(1447, 1, 5)), -1)), 1446, 12, 5);
+    is_date(valid(calendar.add_months(&valid(calendar.new_date(1447, 1, 5)), 35)), 1449, 12, 5);
+    is_date(valid(calendar.add_years(&valid(calendar.new_date(1447, 9, 30)), -2)), 1445, 9, 30);
+    is_date(valid(calendar.add_years(&valid(calendar.new_date(1447, 9, 30)), 1)), 1448, 9, 29);
+    assert(failure(calendar.add_months(&date, 12 * 70)) == "the year 1504 is outside the calendar's years 1343 to 1500");
+    assert(failure(calendar.add_years(&date, -92)) == "the year 1342 is outside the calendar's years 1343 to 1500");
+    let out: string = "the day is outside the calendar's range";
+    assert(failure(calendar.add_days(&date, 9223372036854775807)) == out);
+    assert(failure(calendar.add_months(&date, -9223372036854775807)) == out);
+    assert(failure(calendar.add_years(&date, 9223372036854775807)) == out);
+    assert(failure(calendar.add_days(&valid(calendar.new_date(1500, 12, 30)), 1)) == out);
+}
+
+@@track_caller
+def period(from_date: hijri_date, to_date: hijri_date, years: int, months: int, days: int, _place: source_location): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    match calendar.period_between(&from_date, &to_date) with
+    | ok(found) -> { assert(found.years() == years && found.months() == months && found.days() == days); }
+    | err(_) -> { assert(false); };
+}
+
+@@test
+def dates_are_compared_and_subtracted(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let first: hijri_date = valid(calendar.new_date(1447, 9, 1));
+    let second: hijri_date = valid(calendar.new_date(1447, 10, 1));
+    assert(first.compare(&second) == -1);
+    assert(second.compare(&first) == 1);
+    assert(first.compare(&first) == 0);
+    assert(valid(calendar.new_date(1448, 1, 1)).compare(&second) == 1);
+    assert(number(calendar.days_between(&first, &second)) == 30);
+    assert(number(calendar.days_between(&second, &first)) == -30);
+    period(first, second, 0, 1, 0);
+    period(second, first, 0, -1, 0);
+    period(first, first, 0, 0, 0);
+    period(valid(calendar.new_date(1410, 8, 13)), first, 37, 0, 17);
+    period(first, valid(calendar.new_date(1410, 8, 13)), -37, 0, -17);
+    // From the 30th to the last day of a month of 29 days is a whole month.
+    period(valid(calendar.new_date(1445, 4, 30)), valid(calendar.new_date(1445, 5, 29)), 0, 1, 0);
+    period(valid(calendar.new_date(1447, 12, 29)), valid(calendar.new_date(1448, 1, 1)), 0, 0, 1);
+}
+
+@@test
+def an_adjustment_moves_the_dates(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    match calendar.with_adjustment(1) with
+    | ok(ahead) -> {
+        // 1 Ramadan 1447 is 18 February 2026 in the table, and the day before here.
+        same_day(&calendar, 1447, 9, 1, gregorian(2026, 2, 18));
+        same_day(&ahead, 1447, 9, 1, gregorian(2026, 2, 17));
+        same_day(&ahead, 1447, 9, 2, gregorian(2026, 2, 18));
+        assert(ahead.adjustment() == 1);
+        assert(number(ahead.day_of_year(&valid(ahead.new_date(1447, 1, 1)))) == 1);
+        same_day(&ahead, 1343, 1, 1, gregorian(1924, 7, 31));
+        assert(failure(ahead.from_gregorian(&gregorian(2077, 11, 16))) == "the day is outside the calendar's range");
+    }
+    | err(_) -> { assert(false); };
+    match calendar.with_adjustment(-2) with
+    | ok(behind) -> { same_day(&behind, 1447, 9, 1, gregorian(2026, 2, 20)); }
+    | err(_) -> { assert(false); };
+    for days in [-3, 3] {
+        match calendar.with_adjustment(days) with
+        | ok(_) -> { assert(false); }
+        | err(hijri_error.invalid_adjustment(refused)) -> { assert(refused == days); }
+        | err(_) -> { assert(false); };
+    }
+}
+
+@@test
+def a_moment_has_the_date_of_its_place(): unit {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    // 17 February 2026, 21:00:00 UTC, is midnight in Makkah.
+    let midnight: int = 1771362000;
+    is_date(valid(calendar.from_unix_seconds(midnight, 180)), 1447, 9, 1);
+    is_date(valid(calendar.from_unix_seconds(midnight - 1, 180)), 1447, 8, 29);
+    is_date(valid(calendar.from_unix_seconds(midnight, 0)), 1447, 8, 29);
+    // The last second before 1970 is on 31 December 1969.
+    let date: hijri_date = valid(calendar.from_unix_seconds(-1, 0));
+    assert(number(calendar.to_unix_days(&date)) == -1);
+    match load_timezone(&fixture_path(""), &"los_angeles.tzif") with
+    | ok(zone) -> {
+        is_date(valid(calendar.in_timezone(1771401600, &zone)), 1447, 9, 1);
+        is_date(valid(calendar.in_timezone(1771401599, &zone)), 1447, 8, 29);
+    }
+    | err(_) -> { assert(false); };
+}
