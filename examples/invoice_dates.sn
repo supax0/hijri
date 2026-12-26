@@ -1,0 +1,35 @@
+// The dates of an invoice, Hijri and Gregorian: issued today in Makkah's calendar, and due a Hijri month later.
+import std.io.stdio.println;
+import std.slice.join;
+import datetime.calendar;
+import datetime.date;
+import hijri;
+
+// `Ramadan 1, 1447 AH (2026-02-18)`.
+def both_dates(calendar: &hijri_calendar, date: &hijri_date): result string, hijri_error {
+    let hijri_text: string = format_hijri_date(calendar, date, text_language.english())?;
+    let gregorian: calendar_date = (*calendar).to_gregorian(date)?;
+    return match format_iso_date(&gregorian) with
+    | some(text) -> ok(join(&[hijri_text, " (", text, ")"], &""))
+    | none -> err(hijri_error.invalid_gregorian_date());
+}
+
+def print_invoice(): result bool, hijri_error {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let issued: hijri_date = parse_hijri_date(&calendar, &"1447-09-01", text_language.english())?;
+    let due: hijri_date = calendar.add_months(&issued, 1)?;
+    let issued_text: string = both_dates(&calendar, &issued)?;
+    let due_text: string = both_dates(&calendar, &due)?;
+    println(join(&["Issued:", issued_text], &" "));
+    println(join(&["Due:", due_text], &" "));
+    return ok(true);
+}
+
+def main(): int {
+    match print_invoice() with
+    | ok(_) -> { return 0; }
+    | err(error) -> {
+        println(error.message(text_language.english()));
+        return 1;
+    };
+}

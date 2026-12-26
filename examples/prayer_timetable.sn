@@ -1,0 +1,37 @@
+// The prayer times of a week in Makkah, by the method of Umm al-Qura University.
+import std.io.stdio.println;
+import std.slice.join;
+import std.string.from_bytes;
+import datetime.calendar;
+import datetime.date;
+import hijri;
+
+// The hour and the minute of a time.
+def clock(time: date_time): string {
+    return match format_rfc3339(&time) with | some(text) -> copy_text(&text[11..16]) | none -> "";
+}
+
+def print_week(): result bool, prayer_error {
+    let makkah: geographic_position = new_position(21.4225, 39.8262)?;
+    let settings: prayer_settings = settings_for(calculation_method.umm_al_qura_university());
+    for day in 15..22 {
+        let date: calendar_date = { السنة: 2026, الشهر: 2, اليوم: day as uint };
+        let times: prayer_times = calculate_prayer_times(&makkah, &date, 180, &settings)?;
+        let line: mutable vector string = [];
+        match format_iso_date(&date) with | some(text) -> { append(line, text); } | none -> { };
+        for one in [prayer.fajr(), prayer.sunrise(), prayer.dhuhr(), prayer.asr(), prayer.maghrib(), prayer.isha()] {
+            append(line, clock(times.time_of(one)));
+        }
+        println(join(&line, &" "));
+    }
+    return ok(true);
+}
+
+def main(): int {
+    match print_week() with
+    | ok(_) -> { return 0; }
+    | err(error) -> {
+        println(error.message(text_language.english()));
+        return 1;
+    };
+}

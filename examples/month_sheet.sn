@@ -1,0 +1,30 @@
+// The days of a Hijri month, each with its weekday and its Gregorian date.
+import std.io.stdio.println;
+import std.slice.join;
+import std.string.number;
+import datetime.calendar;
+import datetime.date;
+import hijri;
+
+def print_month(year: int, month: int): result bool, hijri_error {
+    let calendar: hijri_calendar = umm_al_qura_calendar();
+    let days: int = calendar.days_in_month(year, month)?;
+    for day in 1..days + 1 {
+        let date: hijri_date = calendar.new_date(year, month, day)?;
+        let name: weekday = calendar.weekday(&date)?;
+        let gregorian: calendar_date = calendar.to_gregorian(&date)?;
+        match format_iso_date(&gregorian) with
+        | some(text) -> { println(join(&[int_to_text(day), weekday_name(name, text_language.english()), text], &" ")); }
+        | none -> { };
+    }
+    return ok(true);
+}
+
+def main(): int {
+    match print_month(1447, 9) with
+    | ok(_) -> { return 0; }
+    | err(error) -> {
+        println(error.message(text_language.english()));
+        return 1;
+    };
+}

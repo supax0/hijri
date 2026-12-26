@@ -1,0 +1,18 @@
+// The direction of the Kaaba from Istanbul, and how far it is.
+import std.io.stdio.println;
+import std.slice.join;
+import std.string.number;
+import hijri;
+
+def main(): int {
+    match new_position(41.0082, 28.9784) with
+    | ok(istanbul) -> {
+        println(join(&["Degrees from north, clockwise:", int_to_text(qibla_direction(&istanbul) as int)], &" "));
+        println(join(&["Kilometers:", int_to_text((distance_to_kaaba(&istanbul) / 1000.0) as int)], &" "));
+        return 0;
+    }
+    | err(error) -> {
+        println(error.message(text_language.english()));
+        return 1;
+    };
+}
